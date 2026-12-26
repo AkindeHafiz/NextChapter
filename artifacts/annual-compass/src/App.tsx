@@ -11,6 +11,7 @@ type Goal = {
   reason: string; obstacle: string; learning: string; decision: GoalDecision;
   decisionWhy: string; nextAction: string;
 };
+type ImportedGoal = Pick<Goal, 'title' | 'category' | 'description'>;
 type Priority = { id: string; title: string; why: string; success: string };
 type Objective = {
   id: string; title: string; category: string; priority: string; why: string; measure: string;
@@ -108,6 +109,98 @@ function loadPlan(): Plan {
   return emptyPlan();
 }
 
+const headerAliases = {
+  title: ['title', 'goal', 'goal title', 'goal name', 'previous year goal', 'name', 'intention', 'objective', 'what did you plan to do', 'what did you want to achieve'],
+  category: ['category', 'area', 'area category', 'goal category', 'domain'],
+  description: ['description', 'details', 'success', 'success criteria', 'what success looked like', 'what did success look like', 'what you hoped to achieve'],
+};
+const normalizeHeader = (value: string) => value.trim().toLowerCase().replace(/[_-]+/g, ' ').replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim();
+function isGoalHeader(cells: string[]): boolean {
+  const normalized = cells.map(normalizeHeader);
+  return normalized.some((value) => headerAliases.title.includes(value))
+    && normalized.some((value) => headerAliases.category.includes(value) || headerAliases.description.includes(value));
+}
+function parseDelimitedRows(input: string, delimiter: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let cell = '';
+  let quoted = false;
+  for (let i = 0; i < input.length; i += 1) {
+    const char = input[i];
+    if (quoted) {
+      if (char === '"' && input[i + 1] === '"') { cell += '"'; i += 1; }
+      else if (char === '"') quoted = false;
+      else cell += char;
+    } else if (char === '"' && cell.trim() === '') quoted = true;
+    else if (char === delimiter) { row.push(cell.trim()); cell = ''; }
+    else if (char === '\n' || char === '\r') {
+      if (char === '\r' && input[i + 1] === '\n') i += 1;
+      row.push(cell.trim());
+      if (row.some((value) => value)) rows.push(row);
+      row = [];
+      cell = '';
+    } else cell += char;
+  }
+  if (quoted) throw new Error('A quoted field is not closed.');
+  row.push(cell.trim());
+  if (row.some((value) => value)) rows.push(row);
+  return rows;
+}
+function rowsToImportedGoals(rows: string[][]): { goals: ImportedGoal[]; skipped: number } {
+  if (!rows.length) return { goals: [], skipped: 0 };
+  const first = rows[0].map(normalizeHeader);
+  const titleIndex = first.findIndex((value) => headerAliases.title.includes(value));
+  const categoryHeaderIndex = first.findIndex((value) => headerAliases.category.includes(value));
+  const descriptionHeaderIndex = first.findIndex((value) => headerAliases.description.includes(value));
+  const hasHeader = titleIndex !== -1 && (categoryHeaderIndex !== -1 || descriptionHeaderIndex !== -1);
+  const categoryIndex = hasHeader ? categoryHeaderIndex : 1;
+  const descriptionIndex = hasHeader ? descriptionHeaderIndex : 2;
+  const dataRows = hasHeader ? rows.slice(1) : rows;
+  const goals = dataRows.map((values) => ({
+    title: values[hasHeader ? titleIndex : 0] || '',
+    category: categoryIndex < 0 ? '' : values[categoryIndex] || '',
+    description: descriptionIndex < 0 ? '' : values[descriptionIndex] || '',
+  }));
+  const valid = goals.filter((goal) => goal.title.trim());
+  return { goals: valid.slice(0, 500), skipped: goals.length - valid.length + Math.max(0, valid.length - 500) };
+}
+function parseGoalImport(input: string, fileName = ''): { goals: ImportedGoal[]; skipped: number } {
+  const content = input.replace(/^\uFEFF/, '').trim();
+  if (!content) return { goals: [], skipped: 0 };
+  if (content.startsWith('[') || content.startsWith('{')) {
+    const decoded: unknown = JSON.parse(content);
+    const records = Array.isArray(decoded) ? decoded : isRecord(decoded) && Array.isArray(decoded.goals) ? decoded.goals : null;
+    if (!records) throw new Error('JSON must contain a list of goal records or an Annual Compass backup.');
+    const goals = records.map((record): ImportedGoal => {
+      if (typeof record === 'string') return { title: record.trim(), category: '', description: '' };
+      if (!isRecord(record)) return { title: '', category: '', description: '' };
+      return {
+        title: text(record.title) || text(record.goal) || text(record.name) || text(record.intention) || text(record.objective),
+        category: text(record.category) || text(record.area) || '',
+        description: text(record.description) || text(record.details) || text(record.success) || '',
+      };
+    });
+    const valid = goals.filter((goal) => goal.title.trim());
+    return { goals: valid.slice(0, 500), skipped: goals.length - valid.length + Math.max(0, valid.length - 500) };
+  }
+  const lines = content.split(/\r?\n/).filter((line) => line.trim());
+  const headerDelimiter = content.includes('\t') ? '\t' : content.includes('|') ? '|' : ',';
+  const hasRecognizedHeader = isGoalHeader(parseDelimitedRows(lines[0] || '', headerDelimiter)[0] || []);
+  if (content.includes('|')) {
+    return rowsToImportedGoals(parseDelimitedRows(content, '|'));
+  }
+  const isDelimitedFile = /\.(csv|tsv)$/i.test(fileName);
+  if (content.includes('\t') || isDelimitedFile || hasRecognizedHeader) {
+    const delimiter = fileName.toLowerCase().endsWith('.tsv') || content.includes('\t') ? '\t' : ',';
+    return rowsToImportedGoals(parseDelimitedRows(content, delimiter));
+  }
+  if (lines.length) {
+    const goals = lines.map((line) => ({ title: line.trim(), category: '', description: '' }));
+    return { goals: goals.slice(0, 500), skipped: Math.max(0, goals.length - 500) };
+  }
+  return { goals: [], skipped: 0 };
+}
+
 function Field({ label, value, onChange, placeholder, type = 'textarea', hint, id }: {
   label: string; value: string; onChange: (value: string) => void; placeholder?: string;
   type?: 'textarea' | 'input' | 'select'; hint?: string; id: string;
@@ -142,6 +235,11 @@ function App() {
   const [savedAt, setSavedAt] = useState<Date | null>(null);
   const [notice, setNotice] = useState('');
   const fileRef = useRef<HTMLInputElement>(null);
+  const goalImportFileRef = useRef<HTMLInputElement>(null);
+  const [goalEntryMode, setGoalEntryMode] = useState<'manual' | 'import'>('manual');
+  const [goalImportText, setGoalImportText] = useState('');
+  const [goalImportPreview, setGoalImportPreview] = useState<ImportedGoal[]>([]);
+  const [goalImportMessage, setGoalImportMessage] = useState('');
   const step = plan.step;
   useEffect(() => {
     try {
@@ -160,6 +258,42 @@ function App() {
   const updatePriority = (id: string, changes: Partial<Priority>) => setPlan((current) => ({ ...current, priorities: current.priorities.map((item) => item.id === id ? { ...item, ...changes } : item) }));
   const updateObjective = (id: string, changes: Partial<Objective>) => setPlan((current) => ({ ...current, newGoals: current.newGoals.map((item) => item.id === id ? { ...item, ...changes } : item) }));
   const addGoal = () => patch({ goals: [...plan.goals, { id: uid(), title: '', category: '', description: '', outcome: '', reason: '', obstacle: '', learning: '', decision: '', decisionWhy: '', nextAction: '' }] });
+  const previewGoalRecords = (content: string, fileName = '') => {
+    try {
+      const result = parseGoalImport(content, fileName);
+      setGoalImportPreview(result.goals);
+      setGoalImportMessage(result.goals.length
+        ? `${result.goals.length} goal${result.goals.length === 1 ? '' : 's'} ready to review${result.skipped ? ` · ${result.skipped} row${result.skipped === 1 ? '' : 's'} skipped` : ''}.`
+        : 'No goal titles found. Check the format and try again.');
+    } catch (error) {
+      setGoalImportPreview([]);
+      setGoalImportMessage(error instanceof Error ? error.message : 'Could not read those goal records.');
+    }
+  };
+  const handleGoalImportFile = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    if (file.size > 5 * 1024 * 1024) {
+      setGoalImportPreview([]);
+      setGoalImportMessage('That file is larger than 5 MB. Choose a smaller file.');
+    } else {
+      previewGoalRecords(await file.text(), file.name);
+    }
+    event.target.value = '';
+  };
+  const addImportedGoals = () => {
+    if (!goalImportPreview.length) return;
+    const imported = goalImportPreview.map((goal) => ({
+      id: uid(), ...goal, outcome: '' as Outcome, reason: '', obstacle: '', learning: '',
+      decision: '' as GoalDecision, decisionWhy: '', nextAction: '',
+    }));
+    setPlan((current) => ({ ...current, goals: [...current.goals, ...imported] }));
+    setGoalImportPreview([]);
+    setGoalImportText('');
+    setGoalImportMessage('');
+    setGoalEntryMode('manual');
+    setNotice(`${imported.length} previous-year goal${imported.length === 1 ? '' : 's'} added.`);
+  };
   const addPriority = () => patch({ priorities: [...plan.priorities, { id: uid(), title: '', why: '', success: '' }] });
   const addObjective = () => patch({ newGoals: [...plan.newGoals, { id: uid(), title: '', category: '', priority: 'Medium', why: '', measure: '', q1: '', q2: '', q3: '', q4: '', obstacle: '', support: '' }] });
   const remove = (collection: 'goals' | 'priorities' | 'newGoals', id: string) => setPlan((current) => ({ ...current, [collection]: current[collection].filter((item) => item.id !== id) }));
@@ -183,7 +317,41 @@ function App() {
         <div className="choice"><strong>Start with your own goals</strong><span>Career, family, faith, health, money, learning, relationships, experiences or anything else.</span></div>
         <div className="choice"><strong>Be as specific as you can</strong><span>You can add a short description, why it mattered and what you hoped would happen.</span></div>
       </div>
-      <h3>Your previous-year goals</h3><p className="muted">Add each intention separately. You can add as many as you need.</p>
+      <h3>Add your previous-year goals</h3>
+      <p className="muted">Choose to enter goals one at a time or bring in a list of records.</p>
+      <div className="entry-methods" role="group" aria-label="How to add previous-year goals">
+        <button className={`entry-method ${goalEntryMode === 'manual' ? 'selected' : ''}`} type="button" aria-pressed={goalEntryMode === 'manual'} onClick={() => setGoalEntryMode('manual')}>
+          <strong>Fill in details</strong><span>Add goals one at a time and edit each record here.</span>
+        </button>
+        <button className={`entry-method ${goalEntryMode === 'import' ? 'selected' : ''}`} type="button" aria-pressed={goalEntryMode === 'import'} onClick={() => setGoalEntryMode('import')}>
+          <strong>Import or paste records</strong><span>Bring in a list, review it, then add it to your plan.</span>
+        </button>
+      </div>
+      {goalEntryMode === 'import' && <div className="goal-import">
+        <div className="goal-import-heading">
+          <div><h4>Bring in goal records</h4><p className="muted">Import a CSV, TSV, JSON, or text file, or paste records below. Imported goals are added to your current list, not used to replace it.</p></div>
+          <input ref={goalImportFileRef} className="file-hidden" type="file" accept=".csv,.tsv,.txt,.json,text/csv,text/tab-separated-values,application/json,text/plain" aria-label="Choose a file of previous-year goals" onChange={handleGoalImportFile} />
+          <button className="button secondary" type="button" onClick={() => goalImportFileRef.current?.click()}><FileUp size={14} />Choose a file</button>
+        </div>
+        <div className="field">
+          <label htmlFor="goal-import-paste">Paste your records</label>
+          <textarea id="goal-import-paste" className="goal-import-textarea" value={goalImportText} onChange={(event) => { setGoalImportText(event.target.value); setGoalImportPreview([]); setGoalImportMessage(''); }} placeholder={'One goal per line, or use: Learn to cook | Home | Prepare one new recipe each week\n\nYou can also paste CSV with a header row: title, category, description'} />
+          <small>For a plain list, put one goal on each line. Add category and description with vertical bars, or paste CSV with a header row.</small>
+        </div>
+        <div className="add-row">
+          <button className="button primary" type="button" disabled={!goalImportText.trim()} onClick={() => previewGoalRecords(goalImportText)}><Check size={14} />Preview pasted goals</button>
+          {goalImportPreview.length > 0 && <button className="button secondary" type="button" onClick={addImportedGoals}><Plus size={14} />Add {goalImportPreview.length} {goalImportPreview.length === 1 ? 'goal' : 'goals'}</button>}
+        </div>
+        {goalImportMessage && <p className="goal-import-message" role="status">{goalImportMessage}</p>}
+        {goalImportPreview.length > 0 && <div className="goal-import-preview" aria-label="Goal import preview">
+          <p className="muted"><strong>Review before adding</strong></p>
+          {goalImportPreview.slice(0, 12).map((goal, index) => <div className="import-preview-row" key={`${goal.title}-${index}`}>
+            <strong>{goal.title}</strong>{goal.category && <span>{goal.category}</span>}{goal.description && <p>{goal.description}</p>}
+          </div>)}
+          {goalImportPreview.length > 12 && <p className="hint">And {goalImportPreview.length - 12} more goals.</p>}
+        </div>}
+      </div>}
+      <h3>Your previous-year goals</h3><p className="muted">You can edit, remove, or add more goals at any time.</p>
       {plan.goals.length ? plan.goals.map((goal) => <Card key={goal.id} title={goal.title || 'Untitled goal'} onRemove={() => remove('goals', goal.id)} removeLabel={`Remove ${goal.title || 'untitled goal'}`}>
         {field('What did you plan to do?', goal.title, (value) => updateGoal(goal.id, { title: value }), 'Give this goal a clear name.', `goal-title-${goal.id}`, 'input')}
         <div className="row">
@@ -191,7 +359,7 @@ function App() {
           {field('What did success look like?', goal.description, (value) => updateGoal(goal.id, { description: value }), 'Describe what you hoped to achieve.', `goal-description-${goal.id}`)}
         </div>
       </Card>) : <div className="empty">You haven't added any goals yet. Start by adding the first thing you intended to accomplish.</div>}
-      <div className="add-row"><button className="button primary" type="button" onClick={addGoal} data-testid="button-add-goal"><Plus size={15} />Add a previous-year goal</button></div>
+      {goalEntryMode === 'manual' && <div className="add-row"><button className="button primary" type="button" onClick={addGoal} data-testid="button-add-goal"><Plus size={15} />Add a previous-year goal</button></div>}
       <p className="hint">Tip: Include goals you wrote down formally as well as important intentions you carried in your mind.</p>
     </>;
     if (step === 1) return <>
