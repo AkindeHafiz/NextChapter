@@ -174,7 +174,7 @@ function parseGoalImport(input: string, fileName = ''): { goals: ImportedGoal[];
   if (content.startsWith('[') || content.startsWith('{')) {
     const decoded: unknown = JSON.parse(content);
     const records = Array.isArray(decoded) ? decoded : isRecord(decoded) && Array.isArray(decoded.goals) ? decoded.goals : null;
-    if (!records) throw new Error('JSON must contain a list of goal records or an Annual Compass backup.');
+    if (!records) throw new Error('JSON must contain a list of goal records or a NextChapter backup.');
     const goals = records.map((record): ImportedGoal => {
       if (typeof record === 'string') return { title: record.trim(), category: '', description: '' };
       if (!isRecord(record)) return { title: '', category: '', description: '' };
@@ -325,7 +325,7 @@ function App() {
 
   const stageContent = (): ReactNode => {
     if (!plan.journeyMode) return <>
-      <div className="kicker">ANNUAL COMPASS · BEGIN HERE</div>
+      <div className="kicker">NEXTCHAPTER · BEGIN HERE</div>
       <h2>How would you like to plan?</h2>
       <p className="lead">Choose a direct path to setting goals, or look back at the previous year and use what you learn to shape the years ahead. Your saved entries will stay in this browser.</p>
       <div className="start-paths">
@@ -556,7 +556,7 @@ function App() {
         <button className="button primary" type="button" onClick={exportBackup} data-testid="button-export"><Download size={14} />Export backup (JSON)</button>
         <button className="button secondary" type="button" onClick={() => window.print()} data-testid="button-print"><Printer size={14} />Print / Save as PDF</button>
         <button className="button secondary" type="button" onClick={() => fileRef.current?.click()} data-testid="button-import"><FileUp size={14} />Import backup</button>
-        <input className="file-hidden" ref={fileRef} type="file" accept=".json,application/json" aria-label="Choose an Annual Compass JSON backup" onChange={importBackup} />
+        <input className="file-hidden" ref={fileRef} type="file" accept=".json,application/json" aria-label="Choose a NextChapter JSON backup" onChange={importBackup} />
         <button className="button outline" type="button" onClick={resetPlan} data-testid="button-reset"><RotateCcw size={14} />Start a new plan</button>
       </div>
       <p className="hint">Your entries are saved in this browser on this device. Export a backup before clearing browser data or moving to another device.</p>
@@ -566,7 +566,7 @@ function App() {
       const blob = new Blob([JSON.stringify(plan, null, 2)], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
       const anchor = document.createElement('a');
-      anchor.href = url; anchor.download = `annual-compass-${plan.planYear || 'plan'}.json`; anchor.click();
+      anchor.href = url; anchor.download = `nextchapter-${plan.planYear || 'plan'}.json`; anchor.click();
       URL.revokeObjectURL(url);
       setNotice('Backup downloaded.');
     }
@@ -579,7 +579,7 @@ function App() {
         setPlan({ ...imported, journeyMode: imported.journeyMode || 'reflect', step: 7 });
         setNotice('Your backup has been imported.');
       } catch {
-        setNotice('That does not look like a valid Annual Compass backup. Your current plan is unchanged.');
+        setNotice('That does not look like a valid NextChapter backup. Your current plan is unchanged.');
       } finally { event.target.value = ''; }
     }
     function resetPlan() {
@@ -603,7 +603,7 @@ function App() {
   const panelLabel = isStart ? 'Choose your planning path' : plan.journeyMode === 'direct' ? (step === 6 ? 'Set your goals' : 'Your plan') : `Step ${step + 1}: ${stages[step]}`;
   return <div className="app-shell">
     <header className="app-header"><div className="header-inner">
-      <div className="brand"><span className="brand-mark"><Compass size={14} /></span>ANNUAL COMPASS</div>
+      <div className="brand"><span className="brand-mark"><Compass size={14} /></span>NextChapter</div>
       <h1>Reflect. Learn. Move forward.</h1>
       <p>A guided space to make sense of the year you've had and shape the year you want.</p>
     </div></header>
@@ -627,7 +627,7 @@ function App() {
           </div>}
         </section>
       </div>
-      <footer className="footer">Annual Compass · Your plans belong to you. Data is stored locally in this browser.</footer>
+      <footer className="footer">NextChapter · Your plans belong to you. Data is stored locally in this browser.</footer>
     </main>
     {notice && <div className="toast" role="status">{notice}</div>}
   </div>;
