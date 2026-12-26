@@ -6,6 +6,7 @@ import {
 
 type Outcome = '' | 'achieved' | 'partial' | 'missed' | 'irrelevant';
 type GoalDecision = '' | 'Carry forward unchanged' | 'Modify and carry forward' | 'Put on hold' | 'Let it go' | 'Replace with something else';
+type JourneyMode = '' | 'reflect' | 'direct';
 type Goal = {
   id: string; title: string; category: string; description: string; outcome: Outcome;
   reason: string; obstacle: string; learning: string; decision: GoalDecision;
@@ -18,7 +19,7 @@ type Objective = {
   q1: string; q2: string; q3: string; q4: string; obstacle: string; support: string;
 };
 type Plan = {
-  version: number; reviewYear: string; planYear: string; goals: Goal[];
+  version: number; journeyMode: JourneyMode; reviewYear: string; planYear: string; goals: Goal[];
   global: Record<'wins' | 'hardest' | 'patterns' | 'surprise' | 'proud' | 'stop' | 'start' | 'continue', string>;
   priorities: Priority[]; newGoals: Objective[]; vision: string; protected: string;
   tradeoffs: string; balance: string; reviewRhythm: string; accountability: string; step: number;
@@ -41,7 +42,7 @@ const globalQuestions: Array<{ key: keyof Plan['global']; label: string; placeho
 const emptyPlan = (): Plan => {
   const now = new Date().getFullYear();
   return {
-    version: 1, reviewYear: String(now - 1), planYear: String(now), goals: [],
+    version: 1, journeyMode: '', reviewYear: String(now - 1), planYear: String(now), goals: [],
     global: { wins: '', hardest: '', patterns: '', surprise: '', proud: '', stop: '', start: '', continue: '' },
     priorities: [], newGoals: [], vision: '', protected: '', tradeoffs: '', balance: '',
     reviewRhythm: '', accountability: '', step: 0,
@@ -78,16 +79,19 @@ function validatePlan(input: unknown): Plan | null {
   const outcomes = ['achieved', 'partial', 'missed', 'irrelevant', ''];
   const goals = input.goals.slice(0, 500).map(normalizeGoal).filter((g): g is Goal => !!g);
   if (goals.some((g) => !outcomes.includes(g.outcome))) return null;
+  const journeyMode: JourneyMode = input.journeyMode === 'reflect' || input.journeyMode === 'direct' ? input.journeyMode : '';
+  const savedStep = Number.isInteger(input.step) ? Math.max(0, Math.min(7, Number(input.step))) : 0;
   return {
     ...base, ...input,
-    version: 1, reviewYear: text(input.reviewYear) || base.reviewYear, planYear: text(input.planYear) || base.planYear,
+    version: 1, journeyMode,
+    reviewYear: text(input.reviewYear) || base.reviewYear, planYear: text(input.planYear) || base.planYear,
     goals,
     global: Object.fromEntries(globalQuestions.map(({ key }) => [key, text(globalSource[key])])) as Plan['global'],
     priorities: input.priorities.slice(0, 500).map(normalizePriority).filter((p): p is Priority => !!p),
     newGoals: input.newGoals.slice(0, 500).map(normalizeObjective).filter((g): g is Objective => !!g),
     vision: text(input.vision), protected: text(input.protected), tradeoffs: text(input.tradeoffs), balance: text(input.balance),
     reviewRhythm: text(input.reviewRhythm), accountability: text(input.accountability),
-    step: Number.isInteger(input.step) ? Math.max(0, Math.min(7, Number(input.step))) : 0,
+    step: journeyMode === 'direct' ? Math.max(6, savedStep) : savedStep,
   };
 }
 function loadPlan(): Plan {
@@ -234,6 +238,11 @@ function App() {
   const [plan, setPlan] = useState<Plan>(loadPlan);
   const [savedAt, setSavedAt] = useState<Date | null>(null);
   const [notice, setNotice] = useState('');
+  const currentYear = new Date().getFullYear();
+  const [directYear, setDirectYear] = useState(() => {
+    const savedYear = Number(plan.planYear);
+    return savedYear === currentYear || savedYear === currentYear + 1 ? String(savedYear) : String(currentYear + 1);
+  });
   const fileRef = useRef<HTMLInputElement>(null);
   const goalImportFileRef = useRef<HTMLInputElement>(null);
   const [goalEntryMode, setGoalEntryMode] = useState<'manual' | 'import'>('manual');
@@ -253,6 +262,15 @@ function App() {
     return () => window.clearTimeout(timer);
   }, [notice]);
   const patch = (changes: Partial<Plan>) => setPlan((current) => ({ ...current, ...changes }));
+  const startDirectPlanning = () => {
+    setPlan((current) => ({ ...current, journeyMode: 'direct', planYear: directYear, step: 6 }));
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+  const startReflection = () => {
+    setPlan((current) => ({ ...current, journeyMode: 'reflect', step: 0 }));
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+  const changeStartPath = () => patch({ journeyMode: '' });
   const updateGlobal = (key: keyof Plan['global'], value: string) => setPlan((current) => ({ ...current, global: { ...current.global, [key]: value } }));
   const updateGoal = (id: string, changes: Partial<Goal>) => setPlan((current) => ({ ...current, goals: current.goals.map((goal) => goal.id === id ? { ...goal, ...changes } : goal) }));
   const updatePriority = (id: string, changes: Partial<Priority>) => setPlan((current) => ({ ...current, priorities: current.priorities.map((item) => item.id === id ? { ...item, ...changes } : item) }));
@@ -306,6 +324,34 @@ function App() {
   const outcomeBadge = (outcome: Outcome) => <span className={`pill ${outcome === 'achieved' ? 'done' : outcome === 'partial' ? 'partial' : outcome === 'missed' ? 'missed' : ''}`}>{outcomeLabels[outcome]}</span>;
 
   const stageContent = (): ReactNode => {
+    if (!plan.journeyMode) return <>
+      <div className="kicker">ANNUAL COMPASS · BEGIN HERE</div>
+      <h2>How would you like to plan?</h2>
+      <p className="lead">Choose a direct path to setting goals, or look back at the previous year and use what you learn to shape the years ahead. Your saved entries will stay in this browser.</p>
+      <div className="start-paths">
+        <section className="start-path">
+          <div className="path-number">01</div>
+          <h3>Go straight to your goals</h3>
+          <p className="muted">Skip the reflection and build a practical list of goals for the year you choose.</p>
+          <div className="year-choices" role="group" aria-label="Choose the year for your goals">
+            <button className={`year-choice ${directYear === String(currentYear) ? 'selected' : ''}`} type="button" aria-pressed={directYear === String(currentYear)} onClick={() => setDirectYear(String(currentYear))}>
+              <span>This year</span><strong>{currentYear}</strong>
+            </button>
+            <button className={`year-choice ${directYear === String(currentYear + 1) ? 'selected' : ''}`} type="button" aria-pressed={directYear === String(currentYear + 1)} onClick={() => setDirectYear(String(currentYear + 1))}>
+              <span>Next year</span><strong>{currentYear + 1}</strong>
+            </button>
+          </div>
+          <button className="button primary path-action" type="button" onClick={startDirectPlanning}>Start planning for {directYear}<ArrowRight size={14} /></button>
+        </section>
+        <section className="start-path">
+          <div className="path-number">02</div>
+          <h3>Reflect on the previous year</h3>
+          <p className="muted">Review what happened, understand the outcomes, and carry those lessons into your coming-year goals.</p>
+          <div className="path-spacer" />
+          <button className="button secondary path-action" type="button" onClick={startReflection}>Start the reflection<ArrowRight size={14} /></button>
+        </section>
+      </div>
+    </>;
     if (step === 0) return <>
       <div className="kicker">01 · Start with your intentions</div><h2>What did you set out to do?</h2>
       <p className="lead">Think back to the year you're reviewing. Add the goals, plans, resolutions or intentions you genuinely wanted to pursue. There is no fixed list, category limit or required number. Add whatever matters to you.</p>
@@ -433,10 +479,13 @@ function App() {
       {field('What would make this year feel balanced, not just productive?', plan.balance, (value) => patch({ balance: value }), 'Consider wellbeing, relationships, meaning, enjoyment and contribution.', 'plan-balance')}
     </>;
     if (step === 6) return <>
-      <div className="kicker">07 · Turn direction into action</div><h2>Build your practical plan</h2>
-      <p className="lead">Add objectives that support your vision. Give each one a measure of success, quarterly milestones and the support or resources it needs. Keep the plan ambitious but achievable.</p>
-      {plan.newGoals.map((item) => <Card key={item.id} title={item.title || 'New objective'} onRemove={() => remove('newGoals', item.id)} removeLabel={`Remove ${item.title || 'new objective'}`}>
-        {field('Objective', item.title, (value) => updateObjective(item.id, { title: value }), 'What specifically do you want to achieve?', `objective-title-${item.id}`, 'input')}
+      <div className="kicker">{plan.journeyMode === 'direct' ? `GOALS FOR ${plan.planYear}` : '07 · Turn direction into action'}</div>
+      <h2>{plan.journeyMode === 'direct' ? `Set your goals for ${plan.planYear}` : 'Build your practical plan'}</h2>
+      <p className="lead">{plan.journeyMode === 'direct'
+        ? 'Add the goals you want to work toward. For each one, set a measure of success, quarterly milestones, and the support you may need.'
+        : 'Add objectives that support your vision. Give each one a measure of success, quarterly milestones and the support or resources it needs. Keep the plan ambitious but achievable.'}</p>
+      {plan.newGoals.map((item) => <Card key={item.id} title={item.title || (plan.journeyMode === 'direct' ? 'New goal' : 'New objective')} onRemove={() => remove('newGoals', item.id)} removeLabel={`Remove ${item.title || (plan.journeyMode === 'direct' ? 'new goal' : 'new objective')}`}>
+        {field(plan.journeyMode === 'direct' ? 'Goal' : 'Objective', item.title, (value) => updateObjective(item.id, { title: value }), 'What specifically do you want to achieve?', `objective-title-${item.id}`, 'input')}
         <div className="row">
           {field('Area / category', item.category, (value) => updateObjective(item.id, { category: value }), 'Your own category', `objective-category-${item.id}`, 'input')}
           <SelectField label="Priority" value={item.priority} id={`objective-priority-${item.id}`} onChange={(value) => updateObjective(item.id, { priority: value })} options={ [['High', 'High'], ['Medium', 'Medium'], ['Low', 'Low']] } />
@@ -451,8 +500,8 @@ function App() {
         {field("Likely obstacles and how you'll respond", item.obstacle, (value) => updateObjective(item.id, { obstacle: value }), "What could derail this, and what will you do?", `objective-obstacle-${item.id}`)}
         {field('People, time, money or resources needed', item.support, (value) => updateObjective(item.id, { support: value }), 'What support or resources will help?', `objective-support-${item.id}`)}
       </Card>)}
-      {!plan.newGoals.length && <div className="empty">You haven't added any objectives yet. Start with one important outcome and build from there.</div>}
-      <button className="button primary" type="button" onClick={addObjective} data-testid="button-add-objective"><Plus size={15} />Add an objective</button>
+      {!plan.newGoals.length && <div className="empty">{plan.journeyMode === 'direct' ? 'You have not added any goals yet. Start with one important result and build from there.' : 'You haven’t added any objectives yet. Start with one important outcome and build from there.'}</div>}
+      <button className="button primary" type="button" onClick={addObjective} data-testid="button-add-objective"><Plus size={15} />{plan.journeyMode === 'direct' ? 'Add a goal' : 'Add an objective'}</button>
       <h3>Accountability rhythm</h3>
       {field('When will you review your progress?', plan.reviewRhythm, (value) => patch({ reviewRhythm: value }), 'For example: a short monthly review and a deeper quarterly review.', 'plan-review-rhythm', 'input')}
       {field('Who or what will help keep you accountable?', plan.accountability, (value) => patch({ accountability: value }), 'A person, group, calendar reminder, journal or regular review.', 'plan-accountability')}
@@ -463,42 +512,44 @@ function App() {
     const irrelevant = plan.goals.filter((goal) => goal.outcome === 'irrelevant').length;
     return <>
       <div className="kicker">08 · Your personal compass</div><h2>Your {plan.planYear || 'next-year'} plan at a glance</h2>
-      <p className="lead">This is your working summary. Return to update your objectives as the year unfolds.</p>
-      <div className="stats">
-        <div className="stat"><b>{plan.goals.length}</b><span>Previous intentions</span></div>
-        <div className="stat"><b>{achieved}</b><span>Achieved</span></div>
-        <div className="stat"><b>{partial}</b><span>Partially achieved</span></div>
-        <div className="stat"><b>{missed + irrelevant}</b><span>Not achieved / no longer relevant</span></div>
-      </div>
-      <section className="summary-block"><h3>Your vision</h3><div className="card summary-copy">{plan.vision || 'Your vision has not been written yet.'}
+      <p className="lead">{plan.journeyMode === 'direct' ? 'Your goals are ready to review. Return to update them as the year unfolds.' : 'This is your working summary. Return to update your objectives as the year unfolds.'}</p>
+      {plan.journeyMode === 'direct'
+        ? <div className="stats"><div className="stat"><b>{plan.newGoals.length}</b><span>Goals for {plan.planYear}</span></div></div>
+        : <div className="stats">
+          <div className="stat"><b>{plan.goals.length}</b><span>Previous intentions</span></div>
+          <div className="stat"><b>{achieved}</b><span>Achieved</span></div>
+          <div className="stat"><b>{partial}</b><span>Partially achieved</span></div>
+          <div className="stat"><b>{missed + irrelevant}</b><span>Not achieved / no longer relevant</span></div>
+        </div>}
+      {(plan.journeyMode !== 'direct' || plan.vision || plan.protected || plan.tradeoffs || plan.balance) && <section className="summary-block"><h3>Your vision</h3><div className="card summary-copy">{plan.vision || 'Your vision has not been written yet.'}
         {(plan.protected || plan.tradeoffs || plan.balance) && <div className="summary-q">
           {plan.protected && <div><b>Protect:</b> {plan.protected}</div>}{plan.tradeoffs && <div><b>Trade-offs:</b> {plan.tradeoffs}</div>}{plan.balance && <div><b>Balance:</b> {plan.balance}</div>}
         </div>}
-      </div></section>
-      <section className="summary-block"><h3>Year in review</h3>
+      </div></section>}
+      {plan.journeyMode !== 'direct' && <section className="summary-block"><h3>Year in review</h3>
         <div className="card summary-q">Outcomes: {achieved} achieved · {partial} partially achieved · {missed} not achieved · {irrelevant} no longer relevant
           {globalQuestions.map(({ key, label }) => plan.global[key] && <div key={key} style={{ marginTop: 8 }}><b>{label}</b><div className="summary-copy">{plan.global[key]}</div></div>)}
         </div>
-      </section>
-      <section className="summary-block"><h3>Decisions from the previous year</h3>
+      </section>}
+      {plan.journeyMode !== 'direct' && <section className="summary-block"><h3>Decisions from the previous year</h3>
         {plan.goals.map((goal) => <div className="card" key={goal.id}><div className="card-head"><div><b>{goal.title || 'Untitled'}</b><div className="card-subtitle">{outcomeLabels[goal.outcome]}</div></div><span className="pill">{goal.decision || 'No decision'}</span></div>
           <div className="summary-q">{goal.decisionWhy || 'No reasoning recorded.'}{goal.nextAction && <div><b>Next action:</b> {goal.nextAction}</div>}</div>
         </div>)}
         {!plan.goals.length && <p className="muted">No previous-year goals added.</p>}
-      </section>
-      <section className="summary-block"><h3>New priorities</h3>
+      </section>}
+      {(plan.journeyMode !== 'direct' || plan.priorities.length > 0) && <section className="summary-block"><h3>New priorities</h3>
         {plan.priorities.map((item) => <div className="card" key={item.id}><b>{item.title || 'New priority'}</b><div className="summary-q">{item.why}{item.success && <div><b>Good outcome:</b> {item.success}</div>}</div></div>)}
         {!plan.priorities.length && <p className="muted">No additional priorities recorded.</p>}
-      </section>
-      <section className="summary-block"><h3>Objectives and milestones</h3>
-        {plan.newGoals.map((item) => <div className="card" key={item.id}><div className="card-head"><b>{item.title || 'Untitled objective'}</b><span className="pill">{item.priority || 'Priority not set'}</span></div>
+      </section>}
+      <section className="summary-block"><h3>{plan.journeyMode === 'direct' ? 'Goals and milestones' : 'Objectives and milestones'}</h3>
+        {plan.newGoals.map((item) => <div className="card" key={item.id}><div className="card-head"><b>{item.title || (plan.journeyMode === 'direct' ? 'Untitled goal' : 'Untitled objective')}</b><span className="pill">{item.priority || 'Priority not set'}</span></div>
           <div className="card-subtitle">{item.category || 'Uncategorised'}</div>
           {item.why && <div className="summary-q"><b>Why:</b> {item.why}</div>}{item.measure && <div className="summary-q"><b>Success measure:</b> {item.measure}</div>}
           <div className="summary-q">{(['q1', 'q2', 'q3', 'q4'] as const).map((quarter) => <div key={quarter}><b>{quarter.toUpperCase()}:</b> {item[quarter] || 'Not set'}</div>)}
             {item.obstacle && <div><b>Obstacles:</b> {item.obstacle}</div>}{item.support && <div><b>Support / resources:</b> {item.support}</div>}
           </div>
         </div>)}
-        {!plan.newGoals.length && <p className="muted">No objectives added yet.</p>}
+        {!plan.newGoals.length && <p className="muted">No {plan.journeyMode === 'direct' ? 'goals' : 'objectives'} added yet.</p>}
       </section>
       {(plan.reviewRhythm || plan.accountability) && <section className="summary-block"><h3>Keeping the plan alive</h3><div className="card summary-q">{plan.reviewRhythm && <div><b>Review rhythm:</b> {plan.reviewRhythm}</div>}{plan.accountability && <div><b>Accountability:</b> {plan.accountability}</div>}</div></section>}
       <div className="add-row no-print">
@@ -525,7 +576,7 @@ function App() {
       try {
         const imported = validatePlan(JSON.parse(await file.text()));
         if (!imported) throw new Error('Invalid backup');
-        setPlan({ ...imported, step: 7 });
+        setPlan({ ...imported, journeyMode: imported.journeyMode || 'reflect', step: 7 });
         setNotice('Your backup has been imported.');
       } catch {
         setNotice('That does not look like a valid Annual Compass backup. Your current plan is unchanged.');
@@ -541,6 +592,15 @@ function App() {
   };
 
   const currentSaveText = savedAt ? `Saved on this device · ${savedAt.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : 'Saving…';
+  const isStart = !plan.journeyMode;
+  const navigationStages = plan.journeyMode === 'direct'
+    ? [{ label: 'Set your goals', index: 6 }, { label: 'Your plan', index: 7 }]
+    : plan.journeyMode === 'reflect'
+      ? stages.map((label, index) => ({ label, index }))
+      : [];
+  const journeyStep = plan.journeyMode === 'direct' ? step - 5 : step + 1;
+  const journeyLength = plan.journeyMode === 'direct' ? 2 : 8;
+  const panelLabel = isStart ? 'Choose your planning path' : plan.journeyMode === 'direct' ? (step === 6 ? 'Set your goals' : 'Your plan') : `Step ${step + 1}: ${stages[step]}`;
   return <div className="app-shell">
     <header className="app-header"><div className="header-inner">
       <div className="brand"><span className="brand-mark"><Compass size={14} /></span>ANNUAL COMPASS</div>
@@ -548,22 +608,23 @@ function App() {
       <p>A guided space to make sense of the year you've had and shape the year you want.</p>
     </div></header>
     <main className="main">
-      <div className="topline"><span aria-live="polite">Step {step + 1} of 8</span><span className="save-state" role="status"><span className="save-dot" />{currentSaveText}</span></div>
-      <div className="progress-track" role="progressbar" aria-label="Journey progress" aria-valuemin={1} aria-valuemax={8} aria-valuenow={step + 1}><div className="progress-fill" style={{ width: `${(step + 1) / 8 * 100}%` }} /></div>
-      <div className="workspace">
-        <nav className="journey" aria-label="Planning stages">
+      <div className="topline"><span aria-live="polite">{isStart ? 'Choose where to begin' : `Step ${journeyStep} of ${journeyLength}`}</span><span className="save-state" role="status"><span className="save-dot" />{currentSaveText}</span></div>
+      {!isStart && <div className="progress-track" role="progressbar" aria-label="Journey progress" aria-valuemin={1} aria-valuemax={journeyLength} aria-valuenow={journeyStep}><div className="progress-fill" style={{ width: `${journeyStep / journeyLength * 100}%` }} /></div>}
+      <div className={`workspace ${isStart ? 'workspace-start' : ''}`}>
+        {!isStart && <nav className="journey" aria-label="Planning stages">
           <div className="journey-label">YOUR JOURNEY</div>
-          {stages.map((stage, index) => <button key={stage} className={`stage-button ${step === index ? 'active' : ''}`} type="button" aria-current={step === index ? 'step' : undefined} onClick={() => index <= step + 1 && go(index)} data-testid={`button-stage-${index + 1}`}>
-            <span className="stage-number">{String(index + 1).padStart(2, '0')}</span><span>{stage}</span>{index < step && <Check className="stage-check" size={13} />}
+          {navigationStages.map(({ label, index }, visibleIndex) => <button key={`${index}-${label}`} className={`stage-button ${step === index ? 'active' : ''}`} type="button" aria-current={step === index ? 'step' : undefined} onClick={() => index <= step + 1 && go(index)} data-testid={`button-stage-${visibleIndex + 1}`}>
+            <span className="stage-number">{String(visibleIndex + 1).padStart(2, '0')}</span><span>{label}</span>{index < step && <Check className="stage-check" size={13} />}
           </button>)}
-        </nav>
-        <section key={step} className="panel" aria-live="polite" aria-label={`Step ${step + 1}: ${stages[step]}`}>
+          <button className="change-path-button" type="button" onClick={changeStartPath}>Choose a different starting path</button>
+        </nav>}
+        <section key={`${plan.journeyMode}-${step}`} className="panel" aria-live="polite" aria-label={panelLabel}>
           {stageContent()}
-          <div className={`actions ${step === 7 ? 'actions-end' : ''}`}>
-            {step > 0 && <button className="button secondary" type="button" onClick={() => go(step - 1)} data-testid="button-previous"><ArrowLeft size={14} />Back</button>}
-            {step < 7 ? <button className="button primary" type="button" onClick={() => go(step + 1)} data-testid="button-next">Continue<ArrowRight size={14} /></button>
+          {!isStart && <div className={`actions ${step === 7 ? 'actions-end' : ''}`}>
+            {step > 0 && <button className="button secondary" type="button" onClick={plan.journeyMode === 'direct' && step === 6 ? changeStartPath : () => go(step - 1)} data-testid="button-previous"><ArrowLeft size={14} />{plan.journeyMode === 'direct' && step === 6 ? 'Change path' : 'Back'}</button>}
+            {step < 7 ? <button className="button primary" type="button" onClick={() => go(step + 1)} data-testid="button-next">{plan.journeyMode === 'direct' ? 'Review your plan' : 'Continue'}<ArrowRight size={14} /></button>
               : <button className="button secondary" type="button" onClick={() => { window.scrollTo({ top: 0, behavior: 'smooth' }); setNotice('Your compass is ready whenever you are.'); }} data-testid="button-return-summary">Return to summary<Compass size={14} /></button>}
-          </div>
+          </div>}
         </section>
       </div>
       <footer className="footer">Annual Compass · Your plans belong to you. Data is stored locally in this browser.</footer>
